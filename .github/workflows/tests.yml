@@ -63,14 +63,10 @@ jobs:
             --quiet \
             ${{ matrix.db-type }}
       - name: Run Django tests
-        env:
-          # WORKAROUND for #80: Avoid cloning test dbs on mariadb and mysql.
-          # yamllint disable-line rule:line-length
-          EXTRA_OPTIONS: ${{ ( matrix.db-type == 'mariadb' || matrix.db-type == 'mysql' ) && ' --parallel=1' || '' }}
         run: |
           docker compose run \
             --rm \
             --user "$(id -u):$(id -g)" \
             --env LOGNAME=django \
             ${{ matrix.db-type }} \
-            -v2 --noinput $EXTRA_OPTIONS
+            -v2 --noinput
