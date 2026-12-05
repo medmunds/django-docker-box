@@ -14,8 +14,34 @@ permissions:
   contents: read
 
 jobs:
+  generate-matrix:
+    name: Generate test matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.generate.outputs.matrix }}
+    steps:
+      - name: Checkout django
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          repository: django/django
+          path: django
+      - name: Checkout django-docker-box
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # repository: django/django-docker-box
+          path: django-docker-box
+      - name: Generate test matrix
+        id: generate
+        working-directory: django-docker-box
+        run: |
+          MATRIX=$(python generate-matrix.py --compact)
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
   docker-box:
     runs-on: ubuntu-latest
+    needs: generate-matrix
     strategy:
       fail-fast: false
       # TODO: Matrix Geospatial.
@@ -25,21 +51,12 @@ jobs:
       # TODO: Can ubuntu-free-threading be moved into this matrix?
       #   https://github.com/docker-library/python/issues/1082
       matrix:
-        python-version:
-          - '3.15'
-        db-type:
-          - mariadb
-          - mysql
-          - oracle
-          - postgresql
-          - sqlite
-    name: Debian, Python ${{ matrix.python-version }}, ${{ matrix.db-type }}
+        include: ${{ fromJSON(needs.generate-matrix.outputs.matrix) }}
+    name: Debian, ${{ matrix.name }}
     timeout-minutes: 60
     defaults:
       run:
         working-directory: django-docker-box
-    env:
-      PYTHON_VERSION: ${{ matrix.python-version }}
     steps:
       - name: Checkout django
         uses: actions/checkout@v7
@@ -54,19 +71,22 @@ jobs:
           # repository: django/django-docker-box
           path: django-docker-box
       - name: Build test container
-        run: docker compose build ${{ matrix.db-type }}
+        env: ${{ matrix.env }}
+        run: docker compose build "$DB_TYPE"
       - name: Pull container images
+        env: ${{ matrix.env }}
         run: |
           docker compose pull \
             --ignore-buildable \
             --include-deps \
             --quiet \
-            ${{ matrix.db-type }}
+            "$DB_TYPE"
       - name: Run Django tests
+        env: ${{ matrix.env }}
         run: |
           docker compose run \
             --rm \
             --user "$(id -u):$(id -g)" \
             --env LOGNAME=django \
-            ${{ matrix.db-type }} \
-            -v2 --noinput
+            "$DB_TYPE" \
+            -v2 --noinput $TEST_ARGS
