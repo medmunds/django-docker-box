@@ -13,12 +13,26 @@ import itertools
 import json
 import re
 import sys
+from copy import deepcopy
 from os import environ
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+MatrixItem = TypedDict(
+    "MatrixItem",
+    {
+        "name": str,
+        "python-version": str,
+        "db-type": str,
+        "db-name": str,
+        "db-version": NotRequired[str],
+        "geospatial": bool,
+        "env": dict[str, str],
+    },
+)
 
 
 class DatabaseInfo(TypedDict):
@@ -33,6 +47,10 @@ class DatabaseInfo(TypedDict):
     # How to extract minimum supported DB version from Django's docs.
     docs_re: NotRequired[str]
     docs_transform: NotRequired[Callable[[str], str]]
+
+    # Additional post-processing to modify, filter, or expand matrix items.
+    # If supplied, must yield all desired variations on the matrix item arg.
+    transform: NotRequired[Callable[[MatrixItem], Iterator[MatrixItem]]]
 
 
 def version_tuple(version: str) -> tuple[int, ...]:
@@ -52,6 +70,30 @@ def oracle_version_lookup(version: str) -> str:
         "23ai": "23.5",
         "26ai": "23.26",
     }[version]
+
+
+# Map PostgreSQL version to supported PostGIS versions.
+# https://postgis.net/development/compatibility/.
+SUPPORTED_POSTGIS_VERSIONS: dict[str, list[str]] = {
+    "14": ["3.2", "3.3", "3.4", "3.5", "3.6", "3.7"],
+    "15": ["3.3", "3.4", "3.5", "3.6", "3.7"],
+    "16": ["3.4", "3.5", "3.6", "3.7"],
+    "17": ["3.5", "3.6", "3.7"],
+    "18": ["3.6", "3.7"],
+    "19": ["3.7"],
+}
+
+
+def expand_postgis_versions(item: MatrixItem) -> Iterator[MatrixItem]:
+    """Expand PostgreSQL-GIS for supported PostGIS versions."""
+    if item["db-type"] == "postgresql-gis":
+        for postgis_version in SUPPORTED_POSTGIS_VERSIONS[item["db-version"]]:
+            item_ex: MatrixItem = deepcopy(item)
+            item_ex["name"] += f", PostGIS {postgis_version}"
+            item_ex["env"]["POSTGIS_VERSION"] = postgis_version
+            yield item_ex
+    else:
+        yield item
 
 
 # known_versions covers Django 5.2 and later.
@@ -81,9 +123,9 @@ DATABASES: dict[str, DatabaseInfo] = {
     "postgresql": {
         "name": "PostgreSQL",
         "known_versions": ["14", "15", "16", "17", "18", "19"],
-        # TODO: POSTGIS_VERSION depends on PostgreSQL version.
         "docs_re": r"Django supports PostgreSQL (\d+) and higher",
         "env_var": "POSTGRESQL_VERSION",
+        "transform": expand_postgis_versions,
     },
     "sqlite": {
         "name": "SQLite",
@@ -159,20 +201,6 @@ def get_supported_python_versions(django_path: Path) -> list[str]:
     return matches
 
 
-MatrixItem = TypedDict(
-    "MatrixItem",
-    {
-        "name": str,
-        "python-version": str,
-        "db-type": str,
-        "db-name": str,
-        "db-version": NotRequired[str],
-        "geospatial": bool,
-        "env": dict[str, str],
-    },
-)
-
-
 def generate_matrix(django_path: Path) -> Iterator[MatrixItem]:
     """Yield test matrix items for the version of Django on django_path."""
     py_versions = get_supported_python_versions(django_path)
@@ -219,7 +247,11 @@ def generate_matrix(django_path: Path) -> Iterator[MatrixItem]:
         )
         if db_env_var:
             matrix_item["env"][db_env_var] = db_version
-        yield matrix_item
+
+        if "transform" in db_info:
+            yield from db_info["transform"](matrix_item)
+        else:
+            yield matrix_item
 
 
 def main(argv: list[str]) -> None:
@@ -256,6 +288,7 @@ def main(argv: list[str]) -> None:
         raise FileNotFoundError(msg)
 
     matrix = list(generate_matrix(django_path))
+    sys.stderr.write(f"{argv[0]}: full matrix has {len(matrix)} items\n")
     json.dump(
         matrix,
         args.output,
