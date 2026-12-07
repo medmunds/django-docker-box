@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# ruff: noqa: D205, FIX002, TD002, TD003
+# ruff: noqa: D205, ERA001, FIX002, TD002, TD003
 
 """
 Generate a test matrix based on Django's supported Python and database
@@ -38,38 +38,54 @@ MatrixItem = TypedDict(
 class DatabaseInfo(TypedDict):
     """Information about a database supported by Django."""
 
+    # Database's name (for labeling matrix items).
     name: str
 
-    # Testable database versions (using the Docker image id format).
+    # Known database versions (in the form parsed from docs_re, if provided).
     known_versions: list[str]
+
+    # Name of django-docker-box environment variable for this DB's version.
     env_var: NotRequired[str]
 
-    # How to extract minimum supported DB version from Django's docs.
+    # Regular expression whose first matching group will extract the minimum
+    # supported DB version from DOCS_DATABASES_REF in Django's docs.
     docs_re: NotRequired[str]
-    docs_transform: NotRequired[Callable[[str], str]]
 
     # Additional post-processing to modify, filter, or expand matrix items.
     # If supplied, must yield all desired variations on the matrix item arg.
     transform: NotRequired[Callable[[MatrixItem], Iterator[MatrixItem]]]
 
 
-def version_tuple(version: str) -> tuple[int, ...]:
-    """Convert a dotted numeric version string to a tuple of integers."""
-    return tuple(int(part) for part in version.split("."))
+# Path to the django/django source file where "docs_re" can be matched.
+DOCS_DATABASES_REF = "docs/ref/databases.txt"
 
 
-def oracle_version_lookup(version: str) -> str:
-    """Convert an Oracle marketing version identifier to a numeric version.
+# Map Oracle marketing versions to ORACLE_VERSION values for django-docker-box.
+# https://container-registry.oracle.com/ords/ocr/ba/database/free.
+ORACLE_IMAGE_VERSIONS = {
+    # "19c": "19.3.0.0",  # No free image released.
+    # "21c": "21.3.0.0",  # Only available as Express Edition.
+    "23ai": "23.9.0.0",
+    "26ai": "23.26.4.0",
+}
 
-    Maps version numbers that appear in Django's docs to base versions for
-    comparison with Docker image ids.
+
+def convert_oracle_image_id(item: MatrixItem) -> Iterator[MatrixItem]:
+    """Set env["ORACLE_VERSION"] corresponding to the marketing db-version.
+
+    Filter out versions that don't have django-docker-box compatible images.
     """
-    return {
-        "19c": "19.3",
-        "21c": "21.3",
-        "23ai": "23.5",
-        "26ai": "23.26",
-    }[version]
+    if not item["db-type"].startswith("oracle"):
+        msg = f"convert_oracle_image_id isn't for db-type={item['db-type']!r}"
+        raise ValueError(msg)
+    try:
+        image_version = ORACLE_IMAGE_VERSIONS[item["db-version"]]
+    except KeyError:
+        # Skip db-versions that don't work with django-docker-box.
+        pass
+    else:
+        item["env"]["ORACLE_VERSION"] = image_version
+        yield item
 
 
 # Map PostgreSQL version to supported PostGIS versions.
@@ -112,13 +128,12 @@ DATABASES: dict[str, DatabaseInfo] = {
     },
     "oracle": {
         "name": "Oracle",
-        "known_versions": ["23.9.0.0", "23.26.4.0"],
+        "known_versions": ["19c", "21c", "23ai", "26ai"],
         "docs_re": (
             r"Django supports `Oracle Database Server`_"
             r" versions (\d+[a-z]{1,2}) and higher"
         ),
-        "docs_transform": oracle_version_lookup,
-        "env_var": "ORACLE_VERSION",
+        "transform": convert_oracle_image_id,  # Sets ORACLE_VERSION env_var.
     },
     "postgresql": {
         "name": "PostgreSQL",
@@ -135,8 +150,25 @@ DATABASES: dict[str, DatabaseInfo] = {
     },
 }
 
-# Path to the django/django source file where "docs_re" can be matched.
-DOCS_DATABASES_REF = "docs/ref/databases.txt"
+
+def version_tuple(version: str) -> tuple:
+    """Convert a version string to a comparable tuple.
+
+    This is meant to work with all types of database version strings. Resulting
+    tuples are only meaningfully comparable when generated from similar version
+    schemes.
+
+    >>> version_tuple("10.6")
+    (10, 6)
+    >>> version_tuple("13")
+    (13,)
+    >>> version_tuple("26ai")  # Oracle
+    (26, "ai")
+    >>> version_tuple("3.15b2-local")
+    (3, 15, "b", 2, "local")
+    """
+    parts = re.findall(r"\d+|[a-zA-Z]+", version)
+    return tuple(int(part) if part.isdigit() else part.lower() for part in parts)
 
 
 def get_supported_db_versions(db: str, django_path: Path) -> list[str]:
@@ -166,8 +198,6 @@ def get_supported_db_versions(db: str, django_path: Path) -> list[str]:
         raise ValueError(msg)
 
     min_version = match.group(1)
-    if "docs_transform" in db_info:
-        min_version = db_info["docs_transform"](min_version)
     min_version_tuple = version_tuple(min_version)
     return [
         version
