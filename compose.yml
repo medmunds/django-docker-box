@@ -25,12 +25,23 @@ x-mysql-base: &mysql-base
   deploy:
     mode: global
   restart: unless-stopped
-  healthcheck: &mysql-base-healthcheck
+  healthcheck:
     interval: 5s
     timeout: 5s
     retries: 3
-    start_period: 10s
+    start_period: 20s
     start_interval: 1s
+    test: |-
+      if command -v mariadb >/dev/null 2>&1
+        then client=mariadb
+        else client=mysql
+      fi
+      result=$$(MYSQL_PWD=django "$$client" --protocol=TCP --host=127.0.0.1 \
+        --user=django --database=django --batch --skip-column-names \
+        --execute="SELECT COUNT(*) = 1 FROM INFORMATION_SCHEMA.USER_PRIVILEGES
+          WHERE GRANTEE = '''django''@''%''' AND PRIVILEGE_TYPE = 'CREATE'
+          AND IS_GRANTABLE = 'YES';") || exit 1
+      [ "$$result" = 1 ]
   volumes:
     - ./startup-mysql.sql:/docker-entrypoint-initdb.d/django.sql:ro
 
@@ -159,15 +170,11 @@ services:
       --skip-innodb-flush-sync
       --skip-innodb-use-atomic-writes
       --skip-name-resolve
-    healthcheck: &mariadb-healthcheck
-      <<: *mysql-base-healthcheck
-      test: healthcheck.sh --connect
 
   mariadb-gis-db:
     <<: *mysql-base
     image: *mariadb-image
     command: *mariadb-command
-    healthcheck: *mariadb-healthcheck
 
   mysql-db:
     <<: *mysql-base
@@ -181,15 +188,11 @@ services:
       --skip-innodb-file-per-table
       --skip-innodb-flush-sync
       --skip-name-resolve
-    healthcheck: &mysql-healthcheck
-      <<: *mysql-base-healthcheck
-      test: mysqladmin ping --silent
 
   mysql-gis-db:
     <<: *mysql-base
     image: *mysql-image
     command: *mysql-command
-    healthcheck: *mysql-healthcheck
 
   oracle-db:
     <<: *oracle-base
