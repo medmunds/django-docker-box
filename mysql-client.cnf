@@ -1,0 +1,7 @@
+# Workaround for mysqldump error in test DB cloning:
+# "Warning: A partial dump from a server that has GTIDs will by default include
+# the GTIDs of all transactions, even those that changed suppressed parts of
+# the database."
+# (This should instead be fixed in django/django.)
+[mysqldump]
+set-gtid-purged=OFF

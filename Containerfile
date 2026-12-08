@@ -58,7 +58,7 @@ RUN --mount=type=cache,target=/root/.cache/uv <<EOF
     uv pip install --requirement=/django/requirements.txt --system
 EOF
 
-COPY --chown=django:django mariadb-client.cnf /django/
+COPY --chown=django:django mariadb-client.cnf mysql-client.cnf /django/
 
 COPY --chown=django:django entrypoint.bash /django/
 
